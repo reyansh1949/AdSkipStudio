@@ -98,11 +98,11 @@ public class AdSkipAccessibilityService extends AccessibilityService {
 
         String label = (text + " " + desc).trim();
 
-        // Never click installation or store-related controls.
-        if (isForbidden(label)) return false;
-
-        if (node.isVisibleToUser() && node.isClickable()
+        if (!isForbidden(label)
+                && node.isVisibleToUser()
+                && node.isClickable()
                 && isSkipOrClose(label)) {
+
             if (node.performAction(
                     AccessibilityNodeInfo.ACTION_CLICK)) {
                 return true;
