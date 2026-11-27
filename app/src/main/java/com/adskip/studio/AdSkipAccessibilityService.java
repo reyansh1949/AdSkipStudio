@@ -1,21 +1,60 @@
 package com.adskip.studio;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
 
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 
 public class AdSkipAccessibilityService extends AccessibilityService {
 
     private long lastClickTime = 0;
     private static final long CLICK_DELAY = 1200;
 
+    private Set<String> getAllowedPackages() {
+        SharedPreferences prefs =
+                getSharedPreferences("AdSkipPrefs", MODE_PRIVATE);
+
+        Set<String> saved = prefs.getStringSet(
+                "allowed_packages", new HashSet<>());
+
+        return saved == null ? new HashSet<>() : new HashSet<>(saved);
+    }
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+
+        Set<String> allowed = getAllowedPackages();
+
+        // No selected apps: stop the service.
+        if (allowed.isEmpty()) {
+            disableSelf();
+            return;
+        }
+
+        AccessibilityServiceInfo info = getServiceInfo();
+
+        if (info != null) {
+            info.packageNames = allowed.toArray(new String[0]);
+            info.notificationTimeout = 100;
+            setServiceInfo(info);
+        }
+    }
+
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (event == null) return;
+        if (event == null || event.getPackageName() == null) return;
+
+        String packageName = event.getPackageName().toString();
+
+        // Check the allowlist BEFORE accessing any screen content.
+        if (!getAllowedPackages().contains(packageName)) return;
 
         SharedPreferences prefs =
                 getSharedPreferences("AdSkipPrefs", MODE_PRIVATE);
@@ -29,6 +68,14 @@ public class AdSkipAccessibilityService extends AccessibilityService {
         if (root == null) return;
 
         try {
+            CharSequence rootPackage = root.getPackageName();
+
+            // Ensure the active window belongs to the selected app.
+            if (rootPackage == null ||
+                    !packageName.equals(rootPackage.toString())) {
+                return;
+            }
+
             if (scanNodes(root)) {
                 lastClickTime = now;
             }
@@ -51,11 +98,13 @@ public class AdSkipAccessibilityService extends AccessibilityService {
 
         String label = (text + " " + desc).trim();
 
+        // Never click installation or store-related controls.
         if (isForbidden(label)) return false;
 
         if (node.isVisibleToUser() && node.isClickable()
                 && isSkipOrClose(label)) {
-            if (node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            if (node.performAction(
+                    AccessibilityNodeInfo.ACTION_CLICK)) {
                 return true;
             }
         }
