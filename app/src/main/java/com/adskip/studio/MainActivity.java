@@ -43,7 +43,8 @@ public class MainActivity extends Activity {
             "googlepay", "gpay", "phonepe",
             "paytm", "bhim", "mobikwik",
             "freecharge", "amazonpay",
-            "paypal", "bank", "banking",
+             "paypal", "bank", "banking", "sbi", "hdfc", "icici",
+            "axis", "kotak", "canara", "pnb", "unionbank",
             "wallet", "password", "authenticator"
         };
 
@@ -147,8 +148,8 @@ public class MainActivity extends Activity {
         TextView info = new TextView(this);
         info.setText(
             "AdSkip only checks selected apps for visible Skip or Close controls.\n" +
-            "It does not intentionally collect or upload screen content.\n" +
-            "Accessibility access is optional and must be enabled by you."
+            "On Android 11+, OCR may inspect screenshots locally for visible Skip Ad labels.\n" +
+            "Screenshots are not uploaded. Accessibility access must be enabled by you."
         );
         info.setTextSize(12);
         info.setTextColor(Color.GRAY);
