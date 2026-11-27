@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">AdSkip Studio</string>
+    <string name="accessibility_description">Detects visible Skip and Close ad controls when Auto Skip is enabled.</string>
+</resources>
