@@ -32,6 +32,9 @@ jobs:
           which sdkmanager
           sdkmanager --version
 
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses
+
       - name: Install Android SDK 35
         run: |
           sdkmanager "platform-tools" \
