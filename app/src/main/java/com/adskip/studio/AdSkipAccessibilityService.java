@@ -8,7 +8,6 @@ import android.os.SystemClock;
 import android.os.Build;
 import android.graphics.Bitmap;
 import android.hardware.HardwareBuffer;
-import android.hardware.display.DisplayManager;
 import android.view.Display;
 
 import com.google.mlkit.vision.common.InputImage;
@@ -34,7 +33,7 @@ public class AdSkipAccessibilityService extends AccessibilityService {
     private static final int MAX_DEPTH = 18;
     private long lastClickTime = 0L;
     private long lastScreenshotTime = 0L;
-    private boolean screenshotInFlight = false;
+    private volatile boolean screenshotInFlight = false;
     private final Executor ocrExecutor = Executors.newSingleThreadExecutor();
     private TextRecognizer textRecognizer;
 
@@ -50,14 +49,12 @@ public class AdSkipAccessibilityService extends AccessibilityService {
         textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
         Set<String> allowed = getAllowedPackages();
 
-        if (allowed.isEmpty()) {
-            Log.i(TAG, "No apps selected; service will remain idle.");
-            return;
-        }
-
         AccessibilityServiceInfo info = getServiceInfo();
         if (info != null) {
-            info.packageNames = allowed.toArray(new String[0]);
+            // Receive events so changed app selections take effect without restarting
+            // the service. No window content is inspected unless the package is
+            // explicitly present in the user's allow-list below.
+            info.packageNames = null;
             info.eventTypes =
                     AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                     | AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
@@ -97,7 +94,8 @@ public class AdSkipAccessibilityService extends AccessibilityService {
             CharSequence rootPackage = root.getPackageName();
             if (rootPackage == null || !packageName.equals(rootPackage.toString())) return;
 
-            if (scanNodes(root, 0)) {
+            boolean adContext = hasAdContext(root, 0);
+            if (scanNodes(root, 0, adContext)) {
                 lastClickTime = now;
                 Log.i(TAG, "A visible Skip/Close control was activated in an allowed app.");
             }
@@ -108,10 +106,10 @@ public class AdSkipAccessibilityService extends AccessibilityService {
         }
     }
 
-    private boolean scanNodes(AccessibilityNodeInfo node, int depth) {
+    private boolean scanNodes(AccessibilityNodeInfo node, int depth, boolean adContext) {
         if (node == null || depth > MAX_DEPTH || !node.isVisibleToUser()) return false;
 
-        if (isSafeSkipControl(node)) {
+        if (isSafeSkipControl(node, adContext)) {
             AccessibilityNodeInfo target = findClickableTarget(node);
             if (target != null) {
                 try {
@@ -134,7 +132,7 @@ public class AdSkipAccessibilityService extends AccessibilityService {
             if (child != null) {
                 boolean clicked = false;
                 try {
-                    clicked = scanNodes(child, depth + 1);
+                    clicked = scanNodes(child, depth + 1, adContext);
                 } finally {
                     child.recycle();
                 }
@@ -156,17 +154,22 @@ public class AdSkipAccessibilityService extends AccessibilityService {
                     new TakeScreenshotCallback() {
                 @Override
                 public void onSuccess(ScreenshotResult result) {
-                    Bitmap bitmap = null;
+                    Bitmap wrapped = null;
+                    Bitmap image = null;
                     HardwareBuffer buffer = null;
+                    boolean handedToMlKit = false;
                     try {
                         buffer = result.getHardwareBuffer();
                         if (buffer == null) return;
 
-                        bitmap = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
-                        if (bitmap == null) return;
+                        wrapped = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                        if (wrapped == null) return;
 
-                        final Bitmap image = bitmap.copy(Bitmap.Config.ARGB_8888, false);
-                        InputImage input = InputImage.fromBitmap(image, 0);
+                        image = wrapped.copy(Bitmap.Config.ARGB_8888, false);
+                        if (image == null) return;
+
+                        final Bitmap inputBitmap = image;
+                        InputImage input = InputImage.fromBitmap(inputBitmap, 0);
 
                         textRecognizer.process(input)
                                 .addOnSuccessListener(ocrExecutor, text -> {
@@ -177,19 +180,29 @@ public class AdSkipAccessibilityService extends AccessibilityService {
                                         if (!prefs.getBoolean("auto_skip_enabled", false)) return;
                                         activateOcrSkipIfPresent(expectedPackage, text);
                                     } finally {
-                                        image.recycle();
+                                        if (!inputBitmap.isRecycled()) inputBitmap.recycle();
+                                        screenshotInFlight = false;
                                     }
                                 })
                                 .addOnFailureListener(ocrExecutor, error -> {
                                     Log.w(TAG, "On-device OCR failed.", error);
-                                    image.recycle();
+                                    if (!inputBitmap.isRecycled()) inputBitmap.recycle();
+                                    screenshotInFlight = false;
                                 });
+                        handedToMlKit = true;
                     } catch (Exception e) {
                         Log.w(TAG, "Could not process screenshot for OCR.", e);
-                        if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
                     } finally {
+                        // Release the HardwareBuffer-backed bitmap before closing its buffer.
+                        if (wrapped != null && !wrapped.isRecycled()) {
+                            wrapped.recycle();
+                        }
                         if (buffer != null) buffer.close();
-                        screenshotInFlight = false;
+
+                        if (!handedToMlKit) {
+                            if (image != null && !image.isRecycled()) image.recycle();
+                            screenshotInFlight = false;
+                        }
                     }
                 }
 
@@ -212,7 +225,8 @@ public class AdSkipAccessibilityService extends AccessibilityService {
         for (Text.TextBlock block : recognized.getTextBlocks()) {
             for (Text.Line line : block.getLines()) {
                 String label = normalize(line.getText());
-                if (!isSkipOrClose(label) || isForbidden(label)) continue;
+                if (isForbidden(label)) continue;
+                if (!isSkipOrClose(label, true)) continue;
 
                 Rect textBounds = line.getBoundingBox();
                 if (textBounds == null) continue;
@@ -227,7 +241,10 @@ public class AdSkipAccessibilityService extends AccessibilityService {
                         return;
                     }
 
-                    if (clickNodeMatchingOcrBounds(root, textBounds, 0)) {
+                    boolean adContext = hasAdContext(root, 0)
+                            || hasOcrAdContext(recognized);
+                    if (!isSkipOrClose(label, adContext)) continue;
+                    if (clickNodeMatchingOcrBounds(root, textBounds, 0, adContext)) {
                         lastClickTime = SystemClock.elapsedRealtime();
                         Log.i(TAG, "OCR recognized and activated a visible Skip Ad control.");
                         return;
@@ -240,7 +257,8 @@ public class AdSkipAccessibilityService extends AccessibilityService {
     }
 
     private boolean clickNodeMatchingOcrBounds(AccessibilityNodeInfo node,
-                                                Rect ocrBounds, int depth) {
+                                                Rect ocrBounds, int depth,
+                                                boolean adContext) {
         if (node == null || depth > MAX_DEPTH || !node.isVisibleToUser()) return false;
 
         Rect nodeBounds = new Rect();
@@ -254,19 +272,10 @@ public class AdSkipAccessibilityService extends AccessibilityService {
             CharSequence desc = node.getContentDescription();
             String textLabel = normalize(text);
             String descLabel = normalize(desc);
-            String className = node.getClassName() == null ? ""
-                    : node.getClassName().toString().toLowerCase(Locale.ROOT);
-            long nodeArea = (long) nodeBounds.width() * nodeBounds.height();
-            long textArea = Math.max(1L,
-                    (long) ocrBounds.width() * ocrBounds.height());
-
-            // OCR can identify text that is absent from the accessibility label.
-            // In that case, require a button-like node tightly surrounding the OCR text.
-            boolean labeledControl = isSkipOrClose(textLabel) || isSkipOrClose(descLabel);
-            boolean buttonLike = className.contains("button")
-                    || className.contains("imagebutton");
-            boolean tightButtonBounds = nodeArea <= textArea * 16L;
-            if (labeledControl || (buttonLike && tightButtonBounds)) {
+            // Require the clickable node itself to have a recognized skip/close label.
+            boolean labeledControl =
+                    isSkipOrClose(textLabel, adContext) || isSkipOrClose(descLabel, adContext);
+            if (labeledControl) {
                 return node.performAction(AccessibilityNodeInfo.ACTION_CLICK);
             }
         }
@@ -276,7 +285,7 @@ public class AdSkipAccessibilityService extends AccessibilityService {
             if (child != null) {
                 boolean clicked;
                 try {
-                    clicked = clickNodeMatchingOcrBounds(child, ocrBounds, depth + 1);
+                    clicked = clickNodeMatchingOcrBounds(child, ocrBounds, depth + 1, adContext);
                 } finally {
                     child.recycle();
                 }
@@ -286,7 +295,7 @@ public class AdSkipAccessibilityService extends AccessibilityService {
         return false;
     }
 
-    private boolean isSafeSkipControl(AccessibilityNodeInfo node) {
+    private boolean isSafeSkipControl(AccessibilityNodeInfo node, boolean adContext) {
         if (!node.isEnabled()) return false;
 
         String text = normalize(node.getText());
@@ -297,13 +306,17 @@ public class AdSkipAccessibilityService extends AccessibilityService {
         if (isForbidden(text) || isForbidden(description)) return false;
 
         // Exact visible labels only: no countdowns, guessed coordinates, or generic ad-area taps.
-        if (isSkipOrClose(text) || isSkipOrClose(description)) return true;
+        if (isSkipOrClose(text, adContext) || isSkipOrClose(description, adContext)) return true;
 
-        // Resource IDs are considered only when the node is a real clickable control.
-        if (node.isClickable() && isButtonClass(node)
-                && (viewId.contains("skip_ad") || viewId.contains("skipad")
-                || viewId.contains("close_ad") || viewId.contains("closead"))) {
-            return true;
+        // Accept only identifiable ad-specific resource IDs in confirmed ad context.
+        if (node.isClickable() && isButtonClass(node) && adContext) {
+            return viewId.contains("skip_ad")
+                    || viewId.contains("skipad")
+                    || viewId.contains("close_ad")
+                    || viewId.contains("closead")
+                    || viewId.contains("ad_close")
+                    || viewId.contains("close_button")
+                    || viewId.contains("dismiss_ad");
         }
         return false;
     }
@@ -344,10 +357,59 @@ public class AdSkipAccessibilityService extends AccessibilityService {
                 || label.contains("shop now") || label.contains("buy now");
     }
 
-    private boolean isSkipOrClose(String label) {
-        return label.equals("skip") || label.equals("skip ad")
-                || label.equals("skip ads") || label.equals("close ad")
-                || label.equals("dismiss ad");
+    private boolean isSkipOrClose(String label, boolean adContext) {
+        if (label.equals("skip ad") || label.equals("skip ads")
+                || label.equals("close ad") || label.equals("dismiss ad")
+                || label.equals("skip advertisement")
+                || label.equals("close advertisement")
+                || label.equals("विज्ञापन छोड़ें") || label.equals("विज्ञापन बंद करें")) {
+            return true;
+        }
+        // A generic "Skip" or "Close" is ambiguous in ordinary app screens.
+        return adContext && (label.equals("skip") || label.equals("close")
+                || label.equals("dismiss") || label.equals("बंद करें"));
+    }
+
+    private boolean hasAdContext(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > MAX_DEPTH || !node.isVisibleToUser()) return false;
+
+        if (containsAdCue(normalize(node.getText()))
+                || containsAdCue(normalize(node.getContentDescription()))) {
+            return true;
+        }
+
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) {
+                boolean found;
+                try {
+                    found = hasAdContext(child, depth + 1);
+                } finally {
+                    child.recycle();
+                }
+                if (found) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasOcrAdContext(Text recognized) {
+        if (recognized == null) return false;
+        for (Text.TextBlock block : recognized.getTextBlocks()) {
+            for (Text.Line line : block.getLines()) {
+                if (containsAdCue(normalize(line.getText()))) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean containsAdCue(String value) {
+        if (value == null || value.isEmpty()) return false;
+        return value.matches(".*\\bad\\b.*")
+                || value.contains("advertisement")
+                || value.contains("sponsored")
+                || value.contains("विज्ञापन")
+                || value.contains("विज्ञापित");
     }
 
     @Override

@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">AdSkip Studio</string>
-    <string name="accessibility_description">Checks selected apps for visible Skip Ad controls using on-device text recognition and accessibility labels.</string>
+    <string name="accessibility_description">Checks user-selected apps for visible ad Skip or Close controls using on-device text recognition and accessibility labels.</string>
 </resources>

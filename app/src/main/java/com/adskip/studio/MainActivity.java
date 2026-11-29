@@ -147,9 +147,9 @@ public class MainActivity extends Activity {
 
         TextView info = new TextView(this);
         info.setText(
-            "AdSkip only checks selected apps for visible Skip or Close controls.\n" +
-            "On Android 11+, OCR may inspect screenshots locally for visible Skip Ad labels.\n" +
-            "Screenshots are not uploaded. Accessibility access must be enabled by you."
+            "Only selected apps are checked for clearly identified ad Skip/Close controls.\n" +
+            "On Android 11+, on-device OCR can help locate visible controls.\n" +
+            "No screenshots are uploaded. It does not bypass ad timers or reward verification."
         );
         info.setTextSize(12);
         info.setTextColor(Color.GRAY);
@@ -221,7 +221,7 @@ public class MainActivity extends Activity {
 
         Toast.makeText(
             this,
-            selected.size() + " apps saved. Restart Accessibility Service to apply changes.",
+            selected.size() + " apps saved. Changes apply automatically.",
             Toast.LENGTH_LONG
         ).show();
 
