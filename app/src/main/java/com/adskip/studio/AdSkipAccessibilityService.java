@@ -2,8 +2,10 @@ package com.adskip.studio;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.accessibilityservice.GestureDescription;
 import android.content.SharedPreferences;
 import android.graphics.Rect;
+import android.graphics.Path;
 import android.os.SystemClock;
 import android.os.Build;
 import android.graphics.Bitmap;
@@ -263,7 +265,13 @@ public class AdSkipAccessibilityService extends AccessibilityService {
                     if (!isSkipOrClose(label, adContext)) continue;
                     if (clickNodeMatchingOcrBounds(root, textBounds, 0, adContext)) {
                         lastClickTime = SystemClock.elapsedRealtime();
-                        Log.i(TAG, "OCR recognized and activated a visible Skip Ad control.");
+                        Log.i(TAG, "OCR activated a visible Skip/Close control.");
+                        return;
+                    }
+
+                    if (label.equals("close") && adContext && tapOcrClose(textBounds)) {
+                        lastClickTime = SystemClock.elapsedRealtime();
+                        Log.i(TAG, "Gesture tapped the OCR-confirmed visible Close control.");
                         return;
                     }
                 } finally {
@@ -271,6 +279,25 @@ public class AdSkipAccessibilityService extends AccessibilityService {
                 }
             }
         }
+    }
+
+    private boolean tapOcrClose(Rect bounds) {
+        if (bounds == null || bounds.isEmpty()) return false;
+
+        int width = getResources().getDisplayMetrics().widthPixels;
+        int height = getResources().getDisplayMetrics().heightPixels;
+        if (width <= 0 || height <= 0 || bounds.left < 0 || bounds.top < 0
+                || bounds.right > width || bounds.bottom > height) {
+            Log.d(TAG, "Ignoring OCR Close bounds outside display: " + bounds);
+            return false;
+        }
+
+        Path path = new Path();
+        path.moveTo(bounds.exactCenterX(), bounds.exactCenterY());
+        GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, 100))
+                .build();
+        return dispatchGesture(gesture, null, null);
     }
 
     private boolean clickNodeMatchingOcrBounds(AccessibilityNodeInfo node,
