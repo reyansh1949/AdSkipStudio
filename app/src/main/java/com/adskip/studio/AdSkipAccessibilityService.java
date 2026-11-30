@@ -95,6 +95,8 @@ public class AdSkipAccessibilityService extends AccessibilityService {
             if (rootPackage == null || !packageName.equals(rootPackage.toString())) return;
 
             boolean adContext = hasAdContext(root, 0);
+            Log.d(TAG, "Scan: package=" + packageName
+                    + ", adContext=" + adContext);
             if (scanNodes(root, 0, adContext)) {
                 lastClickTime = now;
                 Log.i(TAG, "A visible Skip/Close control was activated in an allowed app.");
@@ -108,6 +110,21 @@ public class AdSkipAccessibilityService extends AccessibilityService {
 
     private boolean scanNodes(AccessibilityNodeInfo node, int depth, boolean adContext) {
         if (node == null || depth > MAX_DEPTH || !node.isVisibleToUser()) return false;
+
+        String debugText = normalize(node.getText());
+        String debugDesc = normalize(node.getContentDescription());
+        String debugId = normalize(node.getViewIdResourceName());
+
+        if (isSkipOrClose(debugText, adContext)
+                || isSkipOrClose(debugDesc, adContext)
+                || debugId.contains("skip") || debugId.contains("close")) {
+            Log.d(TAG, "Candidate: adContext=" + adContext
+                    + ", clickable=" + node.isClickable()
+                    + ", enabled=" + node.isEnabled()
+                    + ", text=" + debugText
+                    + ", description=" + debugDesc
+                    + ", viewId=" + debugId);
+        }
 
         if (isSafeSkipControl(node, adContext)) {
             AccessibilityNodeInfo target = findClickableTarget(node);
